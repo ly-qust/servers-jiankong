@@ -1,0 +1,48 @@
+[Unit]
+Description=Linux Server Monitor API and host metrics collector
+Documentation=file:///opt/server-monitor/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=server-monitor
+Group=server-monitor
+WorkingDirectory=/opt/server-monitor/backend
+EnvironmentFile=/etc/server-monitor/server-monitor.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# The app serve command starts exactly one Uvicorn worker for the in-process collector.
+ExecStart=/opt/server-monitor/.venv/bin/python -m app serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+UMask=0077
+
+# StateDirectory creates /var/lib/server-monitor for SQLite and owns it for the service user.
+StateDirectory=server-monitor
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/server-monitor
+
+# The collector needs read access to /proc and /sys, but no elevated privileges.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
