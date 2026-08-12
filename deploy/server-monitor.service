@@ -40,7 +40,8 @@ RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
 RemoveIPC=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# psutil uses Linux netlink sockets to enumerate interface addresses and status.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
 LimitNOFILE=65536
 

@@ -16,6 +16,7 @@ VIRTUAL_FILESYSTEMS = frozenset(
         "devtmpfs",
         "efivarfs",
         "fusectl",
+        "fuse.vmware-vmblock",
         "hugetlbfs",
         "mqueue",
         "nsfs",
@@ -65,9 +66,23 @@ def is_virtual_partition(partition: PartitionLike) -> bool:
 def filter_real_partitions(partitions: list[PartitionLike]) -> list[PartitionLike]:
     result: list[PartitionLike] = []
     seen_mounts: set[str] = set()
-    for partition in partitions:
-        if is_virtual_partition(partition) or partition.mountpoint in seen_mounts:
+    seen_devices: set[str] = set()
+    ordered = sorted(
+        partitions,
+        key=lambda item: (
+            len(PurePosixPath(item.mountpoint.replace("\\", "/")).parts),
+            item.mountpoint,
+        ),
+    )
+    for partition in ordered:
+        device = partition.device.casefold()
+        if (
+            is_virtual_partition(partition)
+            or partition.mountpoint in seen_mounts
+            or device in seen_devices
+        ):
             continue
         seen_mounts.add(partition.mountpoint)
+        seen_devices.add(device)
         result.append(partition)
     return result

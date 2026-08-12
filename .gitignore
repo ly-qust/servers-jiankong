@@ -14,4 +14,4 @@ frontend/playwright-report/
 .coverage
 htmlcov/
 *.log
-
+.ruff_cache/

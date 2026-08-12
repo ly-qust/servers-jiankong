@@ -1,45 +1,73 @@
-# Linux 服务器监控面板
+# Linux Server Monitor
 
-面向单台 Linux 主机的可部署监控控制台。后端直接运行在 Ubuntu 主机上，通过 `psutil` 读取真实 CPU、内存、磁盘、网络和进程数据；前端通过 REST API 与 WebSocket 展示实时状态及历史数据。项目不包含远程 Shell、任意命令执行、进程终止或模拟指标。
+一套直接运行在 Linux 主机上的轻量监控面板，用于查看 CPU、内存、磁盘、网络和进程状态，并保留短期历史趋势和告警事件。
 
-目标环境：
+项目由 FastAPI 采集服务和 Vue 管理界面组成。指标来自主机真实系统接口，不使用随机数或演示数据；核心采集器默认不放进 Docker，以避免容器命名空间影响 CPU、磁盘、网络和进程视角。
 
-- 主机名：`liyu-VMware-Virtual-Platform`
-- 外部访问网卡：`ens33`，当前 DHCP 地址 `192.168.100.130/24`
-- 网卡 MAC：`00:0c:29:02:88:11`
-- `docker0` 是容器内部网桥，当前为 DOWN，不能作为面板访问地址
-- 数据库存储 UTC 时间，浏览器按 `Asia/Shanghai` 展示
+![系统总览](docs/screenshots/overview.png)
 
-## 架构与目录
+## 适用场景
+
+- 在家庭实验室、开发机或局域网服务器上部署一个自托管状态面板
+- 排查单台 Linux 主机的资源占用和短期波动
+- 观察 VMware、物理机或云主机中的真实进程与网卡流量
+- 通过 systemd 和 Nginx 以非 root 服务运行
+
+当前版本监控 **后端所在的单台 Linux 主机**，不是多节点集中监控平台。若需要统一管理多台服务器，应在此基础上拆分独立 Agent 和中心服务，而不是让中心端长期保存 SSH 密码。
+
+## 功能
+
+| 模块 | 能力 |
+| --- | --- |
+| 系统 | 主机名、操作系统、内核、架构、启动时间、运行时长、在线状态 |
+| CPU | 总使用率、每核心使用率、负载、频率；无传感器时明确显示不支持 |
+| 内存 | 总量、已用、可用、缓存、Swap 和使用率 |
+| 磁盘 | 真实文件系统容量、全机 I/O 速率及累计读写量；过滤伪文件系统和重复 bind mount |
+| 网络 | 主网卡与其他接口的地址、MAC、状态、实时速率和累计流量 |
+| 进程 | 状态分布、CPU/内存排行、搜索、排序和分页；只读，不执行命令或结束进程 |
+| 历史 | 每 2 秒实时推送、每 10 秒持久化，支持 1 小时至 7 天时间范围 |
+| 告警 | CPU、内存、磁盘和每核心负载阈值；连续 3 次超限触发，恢复时生成恢复事件 |
+| 状态处理 | 加载、空数据、无权限、采集失败、WebSocket 断线和指数退避重连 |
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/realtime.png" alt="实时监控" /></td>
+    <td><img src="docs/screenshots/alerts.png" alt="告警规则与事件" /></td>
+  </tr>
+</table>
+
+## 架构
 
 ```text
-backend/                FastAPI、采集器、业务服务、SQLAlchemy 与 CLI
-frontend/               Vue 3、TypeScript、Pinia、Element Plus 与 ECharts
-deploy/                 systemd、Nginx 和生产环境模板
-tests/                  测试入口索引；具体测试就近放在后端和前端目录
-.env.example            开发环境变量总览
+Browser
+  | HTTP / WebSocket
+  v
+Nginx :80/:443
+  |-- Vue static files
+  `-- /api/* -> FastAPI 127.0.0.1:8000
+                    |-- psutil -> Linux host metrics
+                    |-- SQLite WAL -> users, history, alert state
+                    `-- WebSocket -> live samples
 ```
 
-生产流量路径为：浏览器 -> Nginx `80/443` -> 静态前端或回环地址上的 FastAPI。内置采集器随后端进程启动，因此生产配置固定为一个 Uvicorn worker；启动多个 worker 会重复采集、重复持久化和重复产生告警。核心采集器不应只放在 Docker 容器中，否则读取的是容器视角。
+后端使用 FastAPI lifespan 管理采集任务。启用内置采集器时必须保持一个 Uvicorn worker，否则会产生重复采样、重复持久化和重复告警。
 
-## 环境要求
+## 技术栈
 
-- Ubuntu 24.04，或另行安装 Python 3.11+ 的 Ubuntu 22.04
-- Python 3.11+
-- Node.js `^20.19.0` 或 `>=22.12.0`
-- npm（使用仓库锁文件执行 `npm ci`）
-- 生产部署需要 Nginx
+- 后端：Python 3.11+、FastAPI、Uvicorn、psutil、SQLAlchemy 2、Pydantic Settings、SQLite
+- 前端：Vue 3、TypeScript、Vite、Pinia、Vue Router、Element Plus、ECharts、Lucide
+- 测试：pytest、FastAPI TestClient、Vitest、Playwright
+- 部署：systemd、Nginx
 
-普通采集不需要 root。温度传感器不可用、个别进程权限不足或文件系统信息不可读时，接口会返回“不支持”或缺失字段，不会伪造数据。
+Python 和 npm 依赖均有锁定文件。前端要求 Node.js `^20.19.0` 或 `>=22.12.0`。
 
-## 本地开发
+## 快速开始
 
-以下命令在仓库根目录执行。配置文件不包含默认管理员密码。
+### 后端
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
 python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
 cp backend/.env.example backend/.env
@@ -48,9 +76,9 @@ cd backend
 ../.venv/bin/python -m app serve
 ```
 
-`create-admin` 会在终端中安全地交互读取并确认密码；项目没有明文默认密码，也不接受明文密码命令行参数。自动化初始化可将密码通过标准输入传给 `--password-stdin`，不要把密码写进脚本、Git、Shell 参数或环境模板。
+项目没有默认管理员密码。`create-admin` 会在终端中交互读取密码，密码不会写进代码或环境模板。
 
-另开终端启动前端：
+### 前端
 
 ```bash
 cd frontend
@@ -59,305 +87,100 @@ cp .env.example .env
 npm run dev
 ```
 
-开发服务明确监听所有接口：
-
-- 前端：`http://192.168.100.130:5173`
-- 后端：`http://192.168.100.130:8000`
-- 健康检查：`http://192.168.100.130:8000/api/v1/health`
-
-前端开发服务器把 `/api`（包括 WebSocket）代理到 `127.0.0.1:8000`。如果端口被修改，可用 `npm run dev -- --port 5174` 覆盖前端端口，并同步修改 `MONITOR_CORS_ORIGINS` 与代理目标。开发端口只能在可信局域网中临时开放。
-
-## 初始化管理员
-
-推荐始终使用交互模式：
-
-```bash
-cd backend
-../.venv/bin/python -m app create-admin --username admin
-```
-
-用于受控自动化时：
-
-```bash
-printf '%s\n' "$ADMIN_PASSWORD" | ../.venv/bin/python -m app create-admin \
-  --username admin --password-stdin
-unset ADMIN_PASSWORD
-```
-
-请由密钥管理系统或交互输入提供 `ADMIN_PASSWORD`，不要将它保存到 `.env`。重复用户名会被拒绝，不会静默覆盖现有管理员。
-
-## 配置
-
-后端设置使用 `MONITOR_` 前缀。开发时读取 `backend/.env`；systemd 从 `/etc/server-monitor/server-monitor.env` 注入环境变量。关键配置如下：
-
-| 变量 | 默认/生产示例 | 说明 |
-| --- | --- | --- |
-| `MONITOR_ENVIRONMENT` | `production` | 运行模式 |
-| `MONITOR_HOST` | `127.0.0.1` | 开发用 `0.0.0.0`；生产仅回环监听 |
-| `MONITOR_PORT` | `8000` | 后端端口；修改时同步修改 Nginx upstream |
-| `MONITOR_DATABASE_URL` | `sqlite:////var/lib/server-monitor/monitor.db` | SQLite 持久化路径 |
-| `MONITOR_CORS_ORIGINS` | `http://192.168.100.130` | 逗号分隔的精确来源，禁止使用 `*` |
-| `MONITOR_COLLECTOR_ENABLED` | `true` | 启用主机采集器；启用时必须单 worker |
-| `MONITOR_SAMPLE_INTERVAL_SECONDS` | `2` | 实时采样/推送间隔 |
-| `MONITOR_PERSIST_INTERVAL_SECONDS` | `10` | 历史数据持久化间隔 |
-| `MONITOR_RETENTION_DAYS` | `7` | 历史保留天数 |
-| `MONITOR_CLEANUP_INTERVAL_SECONDS` | `3600` | 过期数据清理周期 |
-| `MONITOR_PRIMARY_INTERFACE` | `ens33` | 重点展示的外部网卡 |
-| `MONITOR_MAX_RATE_BYTES_PER_SECOND` | `107374182400` | 计数器异常速率保护上限 |
-| `MONITOR_SESSION_TTL_SECONDS` | `28800` | 登录会话有效期 |
-| `MONITOR_COOKIE_SECURE` | HTTP 为 `false` | 启用 HTTPS 后必须设为 `true` |
-| `MONITOR_REQUEST_TIMEOUT_SECONDS` | `30` | 后端请求超时 |
-| `MONITOR_LOGIN_RATE_LIMIT` | `5` | 登录窗口内最大尝试次数 |
-| `MONITOR_LOGIN_RATE_WINDOW_SECONDS` | `60` | 登录限流窗口 |
-
-前端 `VITE_API_BASE`、`VITE_WS_PATH`、`VITE_REQUEST_TIMEOUT_MS` 和 `VITE_CSRF_COOKIE_NAME` 是构建时变量。`VITE_DEV_HOST`、`VITE_DEV_PORT` 与 `VITE_PROXY_TARGET` 控制开发监听地址、端口和后端代理目标。生产默认使用同源相对路径，无需写入服务器 IP；`VITE_CSRF_COOKIE_NAME` 必须与 `MONITOR_CSRF_COOKIE_NAME` 一致。完整模板见 [`.env.example`](.env.example) 和 [`deploy/server-monitor.env.example`](deploy/server-monitor.env.example)。
-
-速率由累计计数器差值除以单调时钟间隔计算。首次采样、计数器重置、系统重启和超过保护上限的异常值不会被当作真实速率。SQLite 使用 WAL；数据文件、用户、会话、告警规则和历史记录在服务重启后保留。
-
-## API
-
-除健康检查外，接口均要求已认证会话：
-
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| `GET` | `/api/v1/health` | 存活检查 |
-| `POST` | `/api/v1/auth/login` | 管理员登录 |
-| `GET` | `/api/v1/auth/me` | 当前登录用户与会话状态 |
-| `POST` | `/api/v1/auth/logout` | 退出登录 |
-| `GET` | `/api/v1/system/summary` | 系统摘要 |
-| `GET` | `/api/v1/metrics/current` | 当前指标 |
-| `GET` | `/api/v1/metrics/history` | 1h/6h/24h/7d 历史 |
-| `GET` | `/api/v1/network/interfaces` | 网卡与流量 |
-| `GET` | `/api/v1/processes` | 进程搜索、排序与分页 |
-| `GET/PUT` | `/api/v1/alerts/rules` | 告警阈值 |
-| `GET` | `/api/v1/alerts/events` | 触发与恢复事件 |
-| `GET/PUT` | `/api/v1/settings` | 运行时设置 |
-| `WS` | `/api/v1/ws/metrics` | 每 2 秒实时指标 |
+开发环境默认监听所有接口：前端 `0.0.0.0:5173`，后端 `0.0.0.0:8000`。浏览器访问 `http://<服务器地址>:5173`。
 
 ## 生产部署
 
-下面的命令会创建系统用户并写入 `/opt`、`/etc`，需要你审核后自行使用 `sudo` 执行；本项目不会自动修改主机。示例假定代码安装在 `/opt/server-monitor`。
+推荐在目标 Ubuntu 主机上直接运行采集服务：
 
-先检查版本并安装 Ubuntu 基础包：
+1. 安装 Python 3.11+、Node.js 22、npm、Git 和 Nginx。
+2. 克隆到 `/opt/server-monitor`，创建 `server-monitor` 系统用户。
+3. 安装后端依赖并执行 `npm ci && npm run build`。
+4. 按模板配置 `/etc/server-monitor/server-monitor.env`。
+5. 安装项目提供的 systemd unit 和 Nginx 站点配置。
+6. 交互创建管理员，运行 `nginx -t` 后启动服务。
 
-```bash
-python3 --version
-node --version
-npm --version
-nginx -v
+完整命令和升级流程见 [Ubuntu 部署指南](docs/deployment.md)。生产环境只向局域网开放 Nginx 的 80/443；FastAPI 仅监听 `127.0.0.1:8000`，不运行 Vite 开发服务器。
 
-sudo apt update
-sudo apt install python3 python3-venv python3-pip nginx
-```
+## 配置
 
-Ubuntu 仓库自带的 Node.js 版本可能低于前端要求。若 `node --version` 不满足 `^20.19.0` 或 `>=22.12.0`，请从 Node.js 官方发行渠道安装受支持版本后再继续，不要用 `--force` 绕过 `package.json` 的 engines 约束。
+后端使用 `MONITOR_` 前缀的环境变量，主要配置包括：
 
-同样必须确认 `python3 --version` 不低于 3.11。Ubuntu 22.04 默认 Python 通常不满足要求，应并行安装受支持解释器及其 `venv` 包，并在下文用该解释器（例如 `python3.11`）替换 `python3`；不要修改 Ubuntu 的系统 `python3` 链接。
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MONITOR_HOST` | `0.0.0.0` | 生产模板使用 `127.0.0.1` |
+| `MONITOR_PORT` | `8000` | API 端口 |
+| `MONITOR_DATABASE_URL` | `sqlite:///./data/monitor.db` | SQLite 路径 |
+| `MONITOR_CORS_ORIGINS` | 精确来源列表 | 不允许使用通配符 |
+| `MONITOR_SAMPLE_INTERVAL_SECONDS` | `2` | 采样和实时推送间隔 |
+| `MONITOR_PERSIST_INTERVAL_SECONDS` | `10` | 历史持久化间隔 |
+| `MONITOR_RETENTION_DAYS` | `7` | 历史保留天数 |
+| `MONITOR_PRIMARY_INTERFACE` | `ens33` | 主网卡名称 |
+| `MONITOR_SESSION_TTL_SECONDS` | `28800` | 登录会话有效期 |
+| `MONITOR_COOKIE_SECURE` | `false` | 仅在 HTTPS 生效后设为 `true` |
 
-### 1. 安装代码和依赖
+完整变量见 [开发环境模板](.env.example) 和 [生产环境模板](deploy/server-monitor.env.example)。数据库保存 UTC 时间，界面按 `Asia/Shanghai` 展示。
 
-```bash
-getent group server-monitor >/dev/null \
-  || sudo groupadd --system server-monitor
-id server-monitor >/dev/null 2>&1 \
-  || sudo useradd --system --gid server-monitor \
-    --home-dir /var/lib/server-monitor --shell /usr/sbin/nologin server-monitor
-sudo install -d -o root -g root -m 0755 /opt/server-monitor
-sudo install -d -o root -g root -m 0755 /etc/server-monitor
-sudo install -d -o server-monitor -g server-monitor -m 0700 /var/lib/server-monitor
+## API
 
-# 从仓库根目录复制；排除开发密钥、构建产物和依赖目录。
-tar --exclude='backend/.env' --exclude='backend/.venv' --exclude='frontend/.env' \
-  --exclude='backend/data' --exclude='*/__pycache__' --exclude='*.py[co]' \
-  --exclude='frontend/node_modules' --exclude='frontend/dist' \
-  --exclude='frontend/playwright-report' --exclude='frontend/test-results' \
-  -cf - backend frontend deploy README.md \
-  | sudo tar -xf - -C /opt/server-monitor
-sudo chown -R root:root /opt/server-monitor
+除健康检查外，所有接口都要求管理员会话。
 
-sudo python3 -m venv /opt/server-monitor/.venv
-sudo /opt/server-monitor/.venv/bin/python -m pip install --upgrade pip
-sudo /opt/server-monitor/.venv/bin/python -m pip install \
-  -r /opt/server-monitor/backend/requirements.txt
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/v1/health` | 健康检查 |
+| `POST` | `/api/v1/auth/login` | 登录 |
+| `POST` | `/api/v1/auth/logout` | 退出 |
+| `GET` | `/api/v1/system/summary` | 系统摘要 |
+| `GET` | `/api/v1/metrics/current` | 当前指标 |
+| `GET` | `/api/v1/metrics/history` | 历史指标 |
+| `GET` | `/api/v1/network/interfaces` | 网络接口 |
+| `GET` | `/api/v1/processes` | 进程列表 |
+| `GET/PUT` | `/api/v1/alerts/rules` | 告警规则 |
+| `GET` | `/api/v1/alerts/events` | 告警事件 |
+| `GET/PUT` | `/api/v1/settings` | 运行设置 |
+| `WS` | `/api/v1/ws/metrics` | 实时指标 |
 
-sudo npm --prefix /opt/server-monitor/frontend ci
-sudo npm --prefix /opt/server-monitor/frontend run build
-```
-
-代码和虚拟环境由 root 只读持有；运行用户仅能写 `/var/lib/server-monitor`。这能降低 API 进程被利用后篡改应用代码的风险。
-
-### 2. 安装环境、systemd 与 Nginx
-
-```bash
-sudo install -o root -g server-monitor -m 0640 \
-  /opt/server-monitor/deploy/server-monitor.env.example \
-  /etc/server-monitor/server-monitor.env
-sudoedit /etc/server-monitor/server-monitor.env
-
-sudo install -o root -g root -m 0644 \
-  /opt/server-monitor/deploy/server-monitor.service \
-  /etc/systemd/system/server-monitor.service
-sudo install -o root -g root -m 0644 \
-  /opt/server-monitor/deploy/nginx.conf \
-  /etc/nginx/sites-available/server-monitor
-sudo ln -s /etc/nginx/sites-available/server-monitor \
-  /etc/nginx/sites-enabled/server-monitor
-```
-
-若 `/etc/nginx/sites-enabled/default` 也使用 `default_server`，先确认没有承载其他站点，再移除该链接或取消其中一个配置的 `default_server`，否则 `nginx -t` 会报重复监听。改变 `MONITOR_PORT` 后，必须同步修改 Nginx 的 `server 127.0.0.1:8000`。
-
-### 3. 初始化管理员并启动
-
-先初始化数据库和管理员，再启用服务：
+## 测试
 
 ```bash
-sudo -u server-monitor bash -c \
-  'set -a; . /etc/server-monitor/server-monitor.env; set +a; \
-   cd /opt/server-monitor/backend && \
-   /opt/server-monitor/.venv/bin/python -m app create-admin --username admin'
+# backend
+.venv/bin/python -m pytest backend/tests -q
 
-sudo nginx -t
-sudo systemctl daemon-reload
-sudo systemctl enable --now server-monitor
-sudo systemctl reload nginx
-
-systemctl status server-monitor --no-pager
-curl --fail http://127.0.0.1:8000/api/v1/health
-curl --fail http://192.168.100.130/api/v1/health
-```
-
-生产访问地址为 `http://192.168.100.130`。Nginx 对局域网开放 80（以及配置 TLS 后的 443）；FastAPI 只绑定 `127.0.0.1:8000`，Vite 开发服务器不在生产运行。防火墙只允许可信局域网访问 80/443，不要对外开放 5173/8000。操作 UFW 前先运行 `sudo ufw status numbered` 核对现有规则，避免误删 SSH 或其他业务规则。
-
-在确认管理连接不受影响后，可按实际局域网网段添加规则：
-
-```bash
-sudo ufw allow from 192.168.100.0/24 to any port 80 proto tcp
-sudo ufw allow from 192.168.100.0/24 to any port 443 proto tcp
-sudo ufw status numbered
-```
-
-若 5173/8000 已有放行规则，应依据 `ufw status numbered` 的实际编号逐条审核后删除，不能盲目复制固定编号。
-
-### 4. HTTPS 与 Cookie
-
-建议为主机配置局域网 DNS 名称，并通过内部 CA 或可信证书在 Nginx 启用 443。TLS 生效后：
-
-1. 将 `MONITOR_COOKIE_SECURE=true`。
-2. 把 `MONITOR_CORS_ORIGINS` 改为确切的 `https://主机名`。
-3. 在 Nginx 添加证书和 `listen 443 ssl`，并将 HTTP 重定向到 HTTPS。
-4. 执行 `sudo nginx -t` 后 reload Nginx，再重启 `server-monitor`。
-
-直接使用私有 IPv4 地址通常无法签发公有 CA 证书。没有 HTTPS 时不能将 Cookie 标记为 Secure，否则浏览器不会发送登录会话；仍应把服务限制在可信局域网。
-
-## DHCP 地址与 VMware 网络
-
-`ens33` 的 `192.168.100.130` 来自 DHCP，租约更新后可能变化。地址变化时应使用 `ip -4 addr show dev ens33` 获取新地址，并同步更新浏览器书签、`MONITOR_CORS_ORIGINS` 和任何反向代理/DNS 配置。`docker0` 的 `172.17.0.1` 是 Docker 内部网桥，即使状态变为 UP 也不是外部访问地址。
-
-优先方案是在 VMware 的 DHCP 服务中按 MAC `00:0c:29:02:88:11` 保留 `192.168.100.130`。不同 VMware Workstation/Fusion/ESXi 版本的入口不同；修改前确认该地址在正确的 VMnet、位于子网内且不会分配给其他设备。
-
-若改用 Ubuntu Netplan 静态地址，先用以下命令确认默认网关、DNS、Netplan renderer 和实际 YAML 文件：
-
-```bash
-ip -4 addr show dev ens33
-ip route show default
-resolvectl status ens33
-ls -l /etc/netplan
-```
-
-示例（网关和 DNS 仅为占位，必须替换为现场值）：
-
-```yaml
-network:
-  version: 2
-  ethernets:
-    ens33:
-      dhcp4: false
-      addresses:
-        - 192.168.100.130/24
-      routes:
-        - to: default
-          via: 192.168.100.2 # 替换为 ip route 显示的实际网关
-      nameservers:
-        addresses:
-          - 192.168.100.2   # 替换为实际 DNS
-          - 1.1.1.1
-```
-
-选择 DHCP 池外且未被占用的地址，保留虚拟机控制台连接。写入 `/etc/netplan/*.yaml` 后应先运行 `sudo netplan try`，确认网络仍可达再 `sudo netplan apply`；不要在只有 SSH 的情况下盲目应用未经验证的配置。
-
-## 测试与验收
-
-后端：
-
-```bash
-source .venv/bin/activate
-cd backend
-python -m pytest
-```
-
-前端：
-
-```bash
+# frontend
 cd frontend
 npm ci
 npm run typecheck
 npm test
 npm run build
-```
-
-关键浏览器流程：
-
-```bash
-cd frontend
-npx playwright install chromium
 npm run test:e2e
 ```
 
-在 Ubuntu 上可用以下命令交叉核对真实指标：`top`/`uptime`（CPU 与负载）、`free -h`（内存与 Swap）、`df -hT`（真实文件系统）以及 `ip -s link show ens33`（累计流量）。速率是两个采样点之间的平均值，不会与命令瞬时刷新完全相同，但应处于同一量级。
+真实后端 Playwright 测试需要通过 `E2E_USERNAME` 和 `E2E_PASSWORD` 临时提供验收账号；不要将凭据写进仓库。
 
-## 升级与备份
+## 安全边界
 
-升级前备份数据库和环境文件。为了获得一致的 SQLite 备份，可短暂停止服务后复制数据库及可能存在的 WAL 文件：
+- 管理员密码使用 Argon2 哈希，数据库不保存明文密码
+- 登录限流、HttpOnly 会话 Cookie、CSRF 校验和会话过期处理
+- 精确 CORS 来源、请求超时和输入校验
+- 进程页面只读，不提供 Shell、命令执行、进程终止或任意文件读取
+- systemd 使用非 root 用户，并限制能力、写入目录和地址族
+- HTTPS 应在 Nginx 层配置；启用后同步设置 Secure Cookie
 
-```bash
-sudo systemctl stop server-monitor
-sudo cp -a /var/lib/server-monitor /var/lib/server-monitor.backup-YYYYMMDD-HHMMSS
-sudo cp -a /etc/server-monitor/server-monitor.env \
-  /etc/server-monitor/server-monitor.env.backup-YYYYMMDD-HHMMSS
+更多日志、指标核对、密码重置和故障处理见 [运维手册](docs/operations.md)。
+
+## 项目结构
+
+```text
+backend/        API、采集器、业务服务、数据库和 CLI
+frontend/       Vue 控制台与前端测试
+deploy/         systemd、Nginx 和生产环境模板
+docs/           部署、运维说明和真实界面截图
+tests/          跨模块测试入口说明
 ```
 
-替换 `/opt/server-monitor` 中的代码后重新安装锁定依赖并构建前端：
+## 限制
 
-```bash
-sudo /opt/server-monitor/.venv/bin/python -m pip install \
-  -r /opt/server-monitor/backend/requirements.txt
-sudo npm --prefix /opt/server-monitor/frontend ci
-sudo npm --prefix /opt/server-monitor/frontend run build
-sudo systemctl start server-monitor
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-确认健康检查、登录、WebSocket 和历史数据后，再按保留策略移除旧备份。不要在服务运行时只复制 `monitor.db` 而忽略 `-wal` 文件。
-
-## 日志与故障排查
-
-```bash
-systemctl status server-monitor --no-pager
-journalctl -u server-monitor -n 200 --no-pager
-journalctl -u server-monitor -f
-sudo tail -f /var/log/nginx/server-monitor.error.log
-sudo ss -lntp | grep -E ':(80|443|8000|5173)\\b'
-curl -v http://127.0.0.1:8000/api/v1/health
-```
-
-- Nginx 返回 502：确认 systemd 服务运行、`MONITOR_PORT` 与 Nginx upstream 一致、回环健康检查成功。
-- 页面能打开但 API 401：除健康检查外均需登录；会话过期后前端会返回登录页。
-- 登录后写请求 403：检查 Cookie 名、浏览器是否发送 Cookie、同源/CORS 设置，以及 HTTPS 下 `MONITOR_COOKIE_SECURE=true`。
-- WebSocket 断线：前端会自动重连；持续失败时检查 Nginx Upgrade 头、浏览器网络面板和 `journalctl`。
-- 没有温度：虚拟机或内核未暴露传感器时属于正常降级，不应填充模拟值。
-- 部分进程字段为空：非 root 服务用户可能无权读取其他用户的完整进程信息，采集器会降级。
-- 数据库只读或启动失败：检查 `/var/lib/server-monitor` 是否由 `server-monitor:server-monitor` 持有且权限为 0700。
-- 指标或告警重复：检查是否绕过 unit 启动了第二个后端进程；启用内置采集器时只能有一个 worker。
-- 宿主机无法访问：确认访问的是 `ens33` 当前 IPv4，而不是 `docker0`；检查 VMware 网络模式、防火墙和 DHCP 租约。
-
-系统时区可用 `timedatectl status` 检查。数据库始终保存 UTC；将主机设置为 `Asia/Shanghai` 只影响系统显示，不应手工改写数据库时间。
+- 当前为单主机架构，不包含多节点 Agent 管理
+- SQLite 适合单机部署，不用于多实例并发写入
+- 温度、部分进程字段和某些硬件信息取决于内核、虚拟化平台与运行用户权限
+- 使用私有 IP 的纯 HTTP 部署只适合可信局域网；跨公网访问必须配置域名、TLS 和严格防火墙

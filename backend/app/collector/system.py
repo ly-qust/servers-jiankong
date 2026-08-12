@@ -197,11 +197,13 @@ class LinuxMetricsCollector:
 
     def _disk_metrics(self, monotonic_at: float, boot_time: float) -> dict[str, Any]:
         filesystems: list[dict[str, Any]] = []
-        partitions = filter_real_partitions(list(psutil.disk_partitions(all=True)))
+        partitions = filter_real_partitions(list(psutil.disk_partitions(all=False)))
         for partition in partitions:
             try:
                 usage = psutil.disk_usage(partition.mountpoint)
             except (OSError, PermissionError):
+                continue
+            if usage.total <= 0:
                 continue
             filesystems.append(
                 {
